@@ -8,15 +8,15 @@ import { lazyThumbs } from '../tools/thumbs.js';
 import { createFontRegistry } from './fonts.js';
 
 const TOOLS = [
-  { id: 'select', label: 'Select', icon: 'cursor', key: 'v', hint: 'Click any text in the PDF to change it. Click things you added to move or resize them.' },
-  { id: 'edittext', label: 'Edit text', icon: 'editText', key: 'e', hint: 'Click any text in the PDF to change or delete it.' },
-  { id: 'text', label: 'Add text', icon: 'text', key: 't', hint: 'Click where you want to type.' },
-  { id: 'whiteout', label: 'Whiteout', icon: 'whiteout', key: 'w', hint: 'Drag over anything you want to hide.' },
-  { id: 'highlight', label: 'Highlight', icon: 'highlight', key: 'h', hint: 'Drag across text to highlight it.' },
-  { id: 'ink', label: 'Draw', icon: 'pen', key: 'd', hint: 'Draw freehand with your mouse, pen or finger.' },
-  { id: 'rect', label: 'Box', icon: 'square', key: 'r', hint: 'Drag to draw a box.' },
-  { id: 'ellipse', label: 'Circle', icon: 'circle', key: 'o', hint: 'Drag to draw a circle or oval.' },
-  { id: 'line', label: 'Line', icon: 'line', key: 'l', hint: 'Drag to draw a straight line. Hold Shift to keep it level.' },
+  { id: 'select', label: 'Select', icon: 'cursor', hint: 'Click any text in the PDF to change it. Click things you added to move or resize them.' },
+  { id: 'edittext', label: 'Edit text', icon: 'editText', hint: 'Click any text in the PDF to change or delete it.' },
+  { id: 'text', label: 'Add text', icon: 'text', hint: 'Click where you want to type.' },
+  { id: 'whiteout', label: 'Whiteout', icon: 'whiteout', hint: 'Drag over anything you want to hide.' },
+  { id: 'highlight', label: 'Highlight', icon: 'highlight', hint: 'Drag across text to highlight it.' },
+  { id: 'ink', label: 'Draw', icon: 'pen', hint: 'Draw freehand with your mouse, pen or finger.' },
+  { id: 'rect', label: 'Box', icon: 'square', hint: 'Drag to draw a box.' },
+  { id: 'ellipse', label: 'Circle', icon: 'circle', hint: 'Drag to draw a circle or oval.' },
+  { id: 'line', label: 'Line', icon: 'line', hint: 'Drag to draw a straight line. Hold Shift to keep it level.' },
   { id: 'image', label: 'Image', icon: 'image', action: true },
   { id: 'sign', label: 'Sign', icon: 'sign', action: true },
 ];
@@ -122,7 +122,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     'div',
     { class: 'ed-tools', role: 'toolbar', 'aria-label': 'Editing tools' },
     TOOLS.map((t) => {
-      const b = h('button', { type: 'button', class: 'ed-tool', title: t.key ? `${t.label} (${t.key.toUpperCase()})` : t.label, onClick: () => setTool(t.id) }, icon(t.icon, 18), h('span', null, t.label));
+      const b = h('button', { type: 'button', class: 'ed-tool', title: t.label, onClick: () => setTool(t.id) }, icon(t.icon, 18), h('span', null, t.label));
       toolButtons.set(t.id, b);
       return b;
     }),
@@ -785,6 +785,36 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     startEdit(pg.i, t, { cover: cover.id, selectAll: false });
   }
 
+  // Clicked where there's no editable text. If there's ink under the pointer it's most likely a
+  // picture of text (scans, or HTML-to-PDF tools that rasterise faded text), so say so.
+  let explainedAt = 0;
+  function explainNonText(pg, p) {
+    if (!pg.canvas || Date.now() - explainedAt < 4000) return;
+    const s = pg.renderScale;
+    const r = Math.max(2, Math.round(4 * s));
+    const x0 = Math.max(0, Math.round(p.x * s) - r);
+    const y0 = Math.max(0, Math.round(p.y * s) - r);
+    const w = Math.min(pg.canvas.width - x0, r * 2);
+    const hh = Math.min(pg.canvas.height - y0, r * 2);
+    if (w <= 0 || hh <= 0) return;
+    const d = pg.canvas.getContext('2d').getImageData(x0, y0, w, hh).data;
+    let lo = 765;
+    let hi = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = d[i] + d[i + 1] + d[i + 2];
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    if (hi - lo < 150) return; // plain background: nothing there
+    explainedAt = Date.now();
+    const font = defaults.text.font ? registry.get(defaults.text.font)?.name : null;
+    toast(
+      `This part of the PDF is a picture, not real text, so it can\u2019t be edited directly. Cover it with Whiteout, then use Add text${font ? ` (the PDF\u2019s own font, ${font}, is already selected)` : ''}.`,
+      'info',
+      9000,
+    );
+  }
+
   // ---------- pointer interaction ----------
   function pt(e, pg) {
     const r = pg.layer.getBoundingClientRect();
@@ -825,7 +855,11 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
         e.preventDefault();
         return editExisting(pg, Number(hit.dataset.idx));
       }
-      if (!o) return deselect();
+      if (!o) {
+        deselect();
+        explainNonText(pg, p);
+        return;
+      }
       e.preventDefault();
       select(pg.i, o.id);
       const handle = e.target.closest('.handle')?.dataset.handle;
@@ -841,13 +875,20 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
         e.preventDefault();
         return startEdit(pg.i, o);
       }
-      return deselect();
+      deselect();
+      explainNonText(pg, p);
+      return;
     }
     e.preventDefault();
     if (tool === 'text') {
       if (o?.type === 'text') return startEdit(pg.i, o);
       const d = defaults.text;
-      const t = addObj(pg.i, { type: 'text', ...clone(d), x: p.x, y: p.y - d.size * 0.6, text: '' });
+      // Typing into a whiteout box: match the size and ink of what the box covers.
+      const wo = o ? null : [...(objects.get(pg.i) || [])].reverse().find((b) => b.kind === 'whiteout' && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+      const fit = wo ? coveredInk(pg, wo) : null;
+      const t = fit
+        ? addObj(pg.i, { type: 'text', ...clone(d), size: fit.size, color: fit.color, x: wo.x + 1, y: wo.y + Math.max(0, (wo.h - fit.size * 1.2) / 2), text: '' })
+        : addObj(pg.i, { type: 'text', ...clone(d), x: p.x, y: p.y - d.size * 0.6, text: '' });
       setTool('select', { keepSelection: true });
       return startEdit(pg.i, t);
     }
@@ -923,6 +964,62 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     );
   }
 
+  // Size and ink colour of the content under a whiteout (still visible on the canvas below it).
+  function coveredInk(pg, b) {
+    const size = Math.max(4, Math.min(72, Math.round((b.h / 1.3) * 2) / 2));
+    let color = defaults.text.color;
+    if (pg.canvas) {
+      const s = pg.renderScale;
+      const x0 = Math.max(0, Math.floor(b.x * s));
+      const y0 = Math.max(0, Math.floor(b.y * s));
+      const w = Math.min(pg.canvas.width - x0, Math.ceil(b.w * s));
+      const hh = Math.min(pg.canvas.height - y0, Math.ceil(b.h * s));
+      if (w > 0 && hh > 0) {
+        const bg = hexToRgb255(b.fill);
+        const data = pg.canvas.getContext('2d').getImageData(x0, y0, w, hh).data;
+        const step = Math.max(1, Math.floor(data.length / 4 / 40000)) * 4;
+        let best = 120; // ignore faint anti-aliasing and paper texture
+        for (let i = 0; i < data.length; i += step) {
+          const dist = Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]);
+          if (dist > best) {
+            best = dist;
+            color = '#' + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+          }
+        }
+      }
+    }
+    return { size, color };
+  }
+  const hexToRgb255 = (hex) => {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    const n = m ? parseInt(m[1], 16) : 0xffffff;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+
+  // The most common colour just outside a box's edges, so a whiteout on a tinted panel matches it.
+  function surroundingColor(pg, b) {
+    const pts = [];
+    const n = 12;
+    for (let k = 0; k <= n; k++) {
+      const fx = b.x + (b.w * k) / n;
+      const fy = b.y + (b.h * k) / n;
+      pts.push([fx, b.y - 2], [fx, b.y + b.h + 2], [b.x - 2, fy], [b.x + b.w + 2, fy]);
+    }
+    const counts = new Map();
+    for (const [x, y] of pts) {
+      const px = pixel(pg, x, y);
+      if (!px) continue;
+      const k = px.map((v) => Math.round(v / 6) * 6).join(',');
+      const c = counts.get(k) || { n: 0, px };
+      c.n++;
+      counts.set(k, c);
+    }
+    if (!counts.size) return null;
+    const top = [...counts.values()].sort((a, b2) => b2.n - a.n)[0];
+    if (top.n < pts.length * 0.3) return null; // busy surroundings: keep plain white
+    return '#' + top.px.map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+
   function drawBox(e, pg, p0) {
     const kind = tool;
     const base =
@@ -951,6 +1048,13 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
         if (o.w < 3 || o.h < 3) {
           removeObj(pg.i, o.id);
           return;
+        }
+        if (kind === 'whiteout' && defaults.whiteout.fill.toLowerCase() === '#ffffff') {
+          const bg = surroundingColor(pg, o);
+          if (bg) {
+            o.fill = bg;
+            sync(pg.i, o);
+          }
         }
         select(pg.i, o.id);
         commit();
@@ -1200,6 +1304,10 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
       e.preventDefault();
       return duplicateSelected();
     }
+    if (mod && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      return;
+    }
     if (mod && e.key.toLowerCase() === 's') {
       e.preventDefault();
       return save();
@@ -1244,8 +1352,6 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
       onKey.t = setTimeout(commit, 400);
       return;
     }
-    const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
-    if (t) setTool(t.id);
   }
   document.addEventListener('keydown', onKey);
 
