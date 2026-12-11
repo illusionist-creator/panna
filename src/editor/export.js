@@ -149,9 +149,19 @@ async function visiblyDifferent(bytesA, bytesB, pageIndices) {
 
 // Saves the edited PDF. Where "Edit text" replaced or deleted a line, the original glyphs are
 // taken out of the page too, but only if a render check shows nothing else on the page moved.
+// Lines edited from a picture are covered; the picture itself still holds the old pixels.
+function pictureNote(objects) {
+  let n = 0;
+  for (const list of objects.values()) n += list.filter((o) => o.kind === 'whiteout' && o.picText).length;
+  return n ? [`${n} edited line${n === 1 ? ' was' : 's were'} part of a picture: the new text covers it, but the original picture is still inside the file.`] : [];
+}
+
 export async function exportPdf(opts) {
   const plan = removalPlan(opts.objects);
-  if (!plan.size) return { ...(await buildPdf(opts, null)), removedLines: 0, coveredLines: 0 };
+  if (!plan.size) {
+    const r = await buildPdf(opts, null);
+    return { ...r, warnings: [...r.warnings, ...pictureNote(opts.objects)], removedLines: 0, coveredLines: 0 };
+  }
   let attempt = await buildPdf(opts, plan);
   const plain = await buildPdf(opts, null);
   const changedPages = [...attempt.removal].filter(([, r]) => r.changed).map(([pi]) => pi);
@@ -174,7 +184,7 @@ export async function exportPdf(opts) {
   }
   const warnings = attempt.warnings;
   if (coveredLines) warnings.push(`${coveredLines} edited line${coveredLines === 1 ? '' : 's'} could only be covered, not removed: the original words are still inside the file under the white box.`);
-  return { bytes: attempt.bytes, warnings, removedLines, coveredLines };
+  return { bytes: attempt.bytes, warnings: [...warnings, ...pictureNote(opts.objects)], removedLines, coveredLines };
 }
 
 async function buildPdf({ bytes, name, objects, images, formChanges, flatten, baseline, registry }, plan) {

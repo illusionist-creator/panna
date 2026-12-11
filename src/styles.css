@@ -251,7 +251,7 @@ body.editor-mode .tool-holder { flex: 1; min-height: 0; overflow: auto; display:
 .zoom-label { border: 0; background: transparent; font-size: 13px; font-weight: 600; width: 50px; cursor: pointer; border-radius: 6px; height: 30px; color: var(--ink-2); }
 .zoom-label:hover { background: var(--surface-2); }
 .ed-right .check.small { margin: 0 8px; }
-.ed-props { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.ed-props { position: relative; z-index: 15; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .props-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .props-right { display: flex; gap: 4px; }
 .props-kind { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
@@ -265,7 +265,9 @@ body.editor-mode .tool-holder { flex: 1; min-height: 0; overflow: auto; display:
 .prop-toggle { width: 32px; height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--surface); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .prop-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
 .prop .swatch { width: 22px; height: 22px; }
-.font-note { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 10px; border-radius: 8px; flex-wrap: wrap; }
+/* Floats under the bar so showing or hiding it never shifts the page under the pointer. */
+.font-note { position: absolute; left: 16px; top: calc(100% + 6px); max-width: calc(100% - 32px); display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border-radius: 8px; flex-wrap: wrap; box-shadow: 0 2px 8px rgb(0 0 0 / 12%); }
+.font-note[hidden] { display: none; }
 .font-note.ok { color: var(--accent-2); background: var(--accent-soft); }
 .font-note.warn { color: #6b4500; background: #fff3d6; }
 .font-note b { font-weight: 700; letter-spacing: 0.08em; }

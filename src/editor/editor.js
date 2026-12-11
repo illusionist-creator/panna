@@ -6,6 +6,7 @@ import { exportPdf } from './export.js';
 import { makeSignature } from './signature.js';
 import { lazyThumbs } from '../tools/thumbs.js';
 import { createFontRegistry } from './fonts.js';
+import { readLines } from './ocr.js';
 
 const TOOLS = [
   { id: 'select', label: 'Select', icon: 'cursor', hint: 'Click any text in the PDF to change it. Click things you added to move or resize them.' },
@@ -773,30 +774,33 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     if (!it) return;
     const { bg, fg } = sampleColors(pg, it);
     const pad = Math.max(0.6, it.size * 0.06);
-    const cover = addObj(pg.i, { type: 'rect', kind: 'whiteout', x: it.x - pad, y: it.base - it.size * 0.96, w: it.w + pad * 2, h: it.size * 1.24, fill: bg, src: idx, srcItem: { t: it.tr, w: it.wPdf, str: it.str } });
+    const cover = addObj(pg.i, { type: 'rect', kind: 'whiteout', x: it.x - pad, y: it.base - it.size * 0.96, w: it.w + pad * 2, h: it.size * 1.24, fill: bg, src: idx, ...(it.pic ? { picText: true } : { srcItem: { t: it.tr, w: it.wPdf, str: it.str } }) });
     const size = Math.round(it.size * 100) / 100;
     const f = it.font?.usable ? it.font : null;
     const look = f
       ? { font: f.id, css: f.css, base: f.base, family: f.family, bold: f.bold, italic: f.italic }
-      : { font: null, css: null, base: baseline[it.family], family: it.family, bold: it.bold, italic: it.italic, lostFont: it.font?.name || 'this text\u2019s font' };
+      : { font: null, css: null, base: baseline[it.family], family: it.family, bold: it.bold, italic: it.italic, ...(it.pic ? {} : { lostFont: it.font?.name || 'this text\u2019s font' }) };
     const t = addObj(pg.i, { type: 'text', x: it.x, y: it.base - size * look.base, text: it.str, size, color: fg, src: idx, ...look });
     refreshHits(pg);
-    if (!f) toast(`${look.lostFont} is stored as drawn shapes in this PDF, so it can\u2019t be reused. The closest standard font is used instead.`, 'warn', 8000);
+    if (!f && !it.pic) toast(`${look.lostFont} is stored as drawn shapes in this PDF, so it can\u2019t be reused. The closest standard font is used instead.`, 'warn', 8000);
     startEdit(pg.i, t, { cover: cover.id, selectAll: false });
+    if (it.pic && !warnedPicture) {
+      warnedPicture = true;
+      toast('This line was read from a picture, so a letter may be misread. Check the whole line before saving.', 'info', 8000);
+    }
   }
+  let warnedPicture = false;
 
-  // Clicked where there's no editable text. If there's ink under the pointer it's most likely a
-  // picture of text (scans, or HTML-to-PDF tools that rasterise faded text), so say so.
-  let explainedAt = 0;
-  function explainNonText(pg, p) {
-    if (!pg.canvas || Date.now() - explainedAt < 4000) return;
-    const s = pg.renderScale;
-    const r = Math.max(2, Math.round(4 * s));
-    const x0 = Math.max(0, Math.round(p.x * s) - r);
-    const y0 = Math.max(0, Math.round(p.y * s) - r);
+  // Is there ink (not just plain background) around this point on the rendered page?
+  function inkAt(pg, p) {
+    if (!pg.canvas) return false;
+    const sc = pg.renderScale;
+    const r = Math.max(2, Math.round(4 * sc));
+    const x0 = Math.max(0, Math.round(p.x * sc) - r);
+    const y0 = Math.max(0, Math.round(p.y * sc) - r);
     const w = Math.min(pg.canvas.width - x0, r * 2);
     const hh = Math.min(pg.canvas.height - y0, r * 2);
-    if (w <= 0 || hh <= 0) return;
+    if (w <= 0 || hh <= 0) return false;
     const d = pg.canvas.getContext('2d').getImageData(x0, y0, w, hh).data;
     let lo = 765;
     let hi = 0;
@@ -805,14 +809,167 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
       lo = Math.min(lo, v);
       hi = Math.max(hi, v);
     }
-    if (hi - lo < 150) return; // plain background: nothing there
+    return hi - lo >= 150;
+  }
+
+  // Clicked where the PDF has no real text. If there's ink there, it's most likely a picture of
+  // text (a scan, or a line an HTML-to-PDF tool rasterised). Read the page's pictures with OCR once,
+  // turn every recognised line into a clickable line like real text, then edit the one clicked.
+  let explainedAt = 0;
+  async function pictureText(pg, p) {
+    if (!inkAt(pg, p)) return;
+    if (!pg.picRead) {
+      pg.picRead = readPicturesOnPage(pg);
+    }
+    let added = 0;
+    try {
+      added = await pg.picRead;
+    } catch (err) {
+      pg.picRead = null;
+      console.error(err);
+      toast('Couldn’t read the text in this picture. Cover it with Whiteout, then use Add text.', 'warn', 8000);
+      return;
+    }
+    const pad = 1.5;
+    const idx = pg.items.findIndex((it) => it.pic && p.x >= it.x - pad && p.x <= it.x + it.w + pad && p.y >= it.base - it.size * 0.95 - pad && p.y <= it.base + it.size * 0.3 + pad);
+    if (idx >= 0) return editExisting(pg, idx);
+    if (Date.now() - explainedAt < 4000) return;
     explainedAt = Date.now();
-    const font = defaults.text.font ? registry.get(defaults.text.font)?.name : null;
     toast(
-      `This part of the PDF is a picture, not real text, so it can\u2019t be edited directly. Cover it with Whiteout, then use Add text${font ? ` (the PDF\u2019s own font, ${font}, is already selected)` : ''}.`,
+      added
+        ? 'No text could be read at that spot. Click a line of text, or cover it with Whiteout and use Add text.'
+        : 'This part of the PDF is a picture and no text could be read from it. Cover it with Whiteout, then use Add text.',
       'info',
-      9000,
+      8000,
     );
+  }
+
+  async function readPicturesOnPage(pg) {
+    const b = busy('Reading the text in the picture…');
+    try {
+      await ensureHitsReady(pg);
+      const W = pg.vp.width;
+      const scale = Math.max(2, Math.min(4, 2600 / W));
+      const vp = pg.page.getViewport({ scale });
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width);
+      c.height = Math.round(vp.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      // Draw only the page's pictures: real text is hidden so OCR doesn't re-read it.
+      await pg.page.render({ canvas: c, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+      for (const it of pg.items) {
+        if (it.pic) continue;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect((it.x - 1) * scale, (it.base - it.size * 1.0) * scale, (it.w + 2) * scale, it.size * 1.35 * scale);
+      }
+      b.update('Reading the text in the picture… (first time takes a few seconds)');
+      // OCR each picture on its own: whole-page OCR mixes words from neighbouring columns.
+      let regions = (await imageRects(pg)).map((r) => ({ x0: Math.max(0, Math.floor(r.x0 * scale) - 4), y0: Math.max(0, Math.floor(r.y0 * scale) - 4), x1: Math.min(c.width, Math.ceil(r.x1 * scale) + 4), y1: Math.min(c.height, Math.ceil(r.y1 * scale) + 4) }));
+      regions = regions.filter((r) => r.x1 - r.x0 >= 12 && r.y1 - r.y0 >= 12);
+      regions.sort((a, b2) => (a.x1 - a.x0) * (a.y1 - a.y0) - (b2.x1 - b2.x0) * (b2.y1 - b2.y0)); // small first
+      if (!regions.length || regions.length > 60) regions = [{ x0: 0, y0: 0, x1: c.width, y1: c.height }];
+      const lines = [];
+      const overlaps = (a, b2) => {
+        const ix = Math.min(a.x1, b2.x1) - Math.max(a.x0, b2.x0);
+        const iy = Math.min(a.y1, b2.y1) - Math.max(a.y0, b2.y0);
+        return ix > 0 && iy > 0 && ix * iy > 0.5 * Math.min((a.x1 - a.x0) * (a.y1 - a.y0), (b2.x1 - b2.x0) * (b2.y1 - b2.y0));
+      };
+      for (let ri = 0; ri < regions.length; ri++) {
+        const r = regions[ri];
+        if (regions.length > 1) b.update(`Reading the text in the pictures… ${ri + 1} of ${regions.length}`, ri / regions.length);
+        // A white margin around each crop helps the OCR engine find the text.
+        const m = 16;
+        const crop = document.createElement('canvas');
+        crop.width = r.x1 - r.x0 + m * 2;
+        crop.height = r.y1 - r.y0 + m * 2;
+        const cc = crop.getContext('2d', { willReadFrequently: true });
+        cc.fillStyle = '#ffffff';
+        cc.fillRect(0, 0, crop.width, crop.height);
+        cc.drawImage(c, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, m, m, r.x1 - r.x0, r.y1 - r.y0);
+        for (const ln of await readLines(crop)) {
+          const g = { ...ln, x0: ln.x0 - m + r.x0, x1: ln.x1 - m + r.x0, y0: ln.y0 - m + r.y0, y1: ln.y1 - m + r.y0, base: ln.base - m + r.y0 };
+          if (!lines.some((o) => overlaps(o, g))) lines.push(g);
+        }
+      }
+      const look = documentLook();
+      const meas = document.createElement('canvas').getContext('2d');
+      let added = 0;
+      for (const ln of lines) {
+        if (ln.conf < 55 || ln.text.length < 1) continue;
+        const x = ln.x0 / scale;
+        const base = ln.base / scale;
+        const top = ln.y0 / scale;
+        const w = (ln.x1 - ln.x0) / scale;
+        if (base - top < 2) continue;
+        // Size from the drawn height of this exact text in the PDF's font, checked against its width.
+        meas.font = `100px ${look.css || CSS_FONT[look.family] || 'sans-serif'}`;
+        const m = meas.measureText(ln.text);
+        const ascent = m.actualBoundingBoxAscent / 100 || 0.72;
+        let size = (base - top) / ascent;
+        const bySpan = m.width > 0 ? w / (m.width / 100) : size;
+        if (Math.abs(bySpan - size) / size < 0.2) size = (size + bySpan) / 2;
+        size = Math.round(size * 4) / 4;
+        if (size < 3 || size > 150) continue;
+        const info = { str: ln.text, x, base, w, size, pic: true, font: look.font, family: look.family, bold: look.bold, italic: look.italic };
+        const idx = pg.items.push(info) - 1;
+        pg.hitsEl.append(h('div', { class: 'hit pic', dataset: { idx }, title: 'Click to edit this text (read from a picture)', style: { left: `${x}px`, top: `${base - size * 0.92}px`, width: `${w}px`, height: `${size * 1.18}px` } }));
+        added++;
+      }
+      refreshHits(pg);
+      return added;
+    } finally {
+      b.done();
+    }
+  }
+
+  // Where the page draws pictures, in display points (from the page's drawing operators).
+  async function imageRects(pg) {
+    const OPS = pdfjsLib.OPS;
+    let ops;
+    try {
+      ops = await pg.page.getOperatorList();
+    } catch {
+      return [];
+    }
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const stack = [];
+    const rects = [];
+    const paints = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintJpegXObject].filter((v) => v != null));
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i];
+      if (fn === OPS.save) stack.push(ctm);
+      else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+      else if (fn === OPS.transform) ctm = mul(ctm, args);
+      else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(ctm);
+        if (Array.isArray(args?.[0]) && args[0].length === 6) ctm = mul(ctm, args[0]);
+      } else if (fn === OPS.paintFormXObjectEnd) ctm = stack.pop() || ctm;
+      else if (paints.has(fn)) {
+        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => pg.vp.convertToViewportPoint(ctm[0] * u + ctm[2] * v + ctm[4], ctm[1] * u + ctm[3] * v + ctm[5]));
+        const xs = pts.map((q) => q[0]);
+        const ys = pts.map((q) => q[1]);
+        rects.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+      }
+    }
+    return rects;
+  }
+
+  async function ensureHitsReady(pg) {
+    for (let i = 0; i < 50 && !pg.hitsEl; i++) {
+      await ensureHits(pg);
+      if (!pg.hitsEl) await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  // The font most of the document's real text uses, for lines read from pictures.
+  function documentLook() {
+    const f = defaults.text.font ? registry.get(defaults.text.font) : null;
+    if (f?.usable) return { font: f, css: f.css, family: f.family, bold: false, italic: false };
+    return { font: null, css: null, family: defaults.text.family || 'sans', bold: false, italic: false };
   }
 
   // ---------- pointer interaction ----------
@@ -857,7 +1014,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
       }
       if (!o) {
         deselect();
-        explainNonText(pg, p);
+        pictureText(pg, p);
         return;
       }
       e.preventDefault();
@@ -876,7 +1033,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
         return startEdit(pg.i, o);
       }
       deselect();
-      explainNonText(pg, p);
+      pictureText(pg, p);
       return;
     }
     e.preventDefault();

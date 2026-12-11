@@ -32,6 +32,13 @@ without the removal; if a single pixel cluster differs, that page keeps the cove
 user is told which lines are still in the file. Text inside form XObjects or in unusual font encodings is
 left covered rather than guessed at.
 
+## Text that is really a picture (src/editor/ocr.js)
+Some PDFs store text as images (scans, or HTML-to-PDF tools that rasterise faded text). Clicking such
+text reads every picture on the page with Tesseract OCR, in the browser (engine + English data ship in
+public/ocr; nothing is uploaded), and turns each line into a clickable line. Editing one covers it with a
+colour-matched box and redraws it in the PDF's main font at the measured size. The old picture stays in
+the file under the cover, and the save message says so.
+
 ## Live
 https://illusionist-creator.github.io/panna/ (every push to master redeploys via GitHub Actions)
 

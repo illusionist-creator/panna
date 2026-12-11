@@ -3,7 +3,7 @@ import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const out = process.argv[2] || 'sample.pdf';
+const out = process.argv[2] || 'test-fixtures/panna-test.pdf';
 const doc = await PDFDocument.create();
 doc.registerFontkit(fontkit);
 const georgia = await doc.embedFont(readFileSync('C:/Windows/Fonts/georgia.ttf'), { subset: true });
