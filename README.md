@@ -1,0 +1,40 @@
+# Panna
+
+Free, private PDF editor and toolkit. Everything runs in the browser (pdf.js renders, pdf-lib writes), so files never leave the device.
+
+## Tools
+- **Edit PDF**: edit existing text in its original font, add text, whiteout, highlight, freehand draw, boxes, circles, lines, images, undo/redo, zoom
+- **Fill & Sign**: fill AcroForm fields in place (text, checkbox, radio, dropdown), optional "lock form" (flatten), signatures drawn, typed or uploaded (white background removed)
+- **Merge**, **Split** (ranges / every N pages / picked pages, ZIP output), **Organize** (reorder, rotate, duplicate, delete, blank pages, add PDFs, extract), **Rotate**
+- **Compress** (lossless, or rasterise at 150/100 DPI; refuses to hand back a bigger file)
+- **Watermark** (centred or tiled, live preview), **Page numbers** (6 positions, 4 formats)
+- **Images to PDF**, **PDF to images** (JPG/PNG, 72/150/300 DPI)
+
+## Keeping the original font (src/editor/fonts.js)
+pdf.js is opened with `fontExtraProperties: true`, which keeps each embedded font as an OpenType file whose
+cmap maps Unicode. The editor shows edited text in that exact font, and the exporter re-embeds the same bytes
+with pdf-lib + fontkit. Letters missing from the PDF's subset can come from the full font installed on the
+computer (Local Font Access API, Chrome/Edge). Only if neither has a letter does it fall back to the nearest
+standard font, and the user is told which letters.
+
+## Develop
+```
+npm install
+npm run dev      # http://localhost:5181
+npm run build    # static site in dist/, deploy anywhere
+node scripts/make-test-pdf.mjs out.pdf   # sample with embedded fonts, form fields, rotated page
+```
+
+## Removing the original text (src/editor/redact.js)
+When "Edit text" replaces or deletes a line, saving takes the original glyphs out of the page's content
+stream (glyph by glyph, with equal-width gaps so nothing else moves). The page is then rendered with and
+without the removal; if a single pixel cluster differs, that page keeps the covered-only version and the
+user is told which lines are still in the file. Text inside form XObjects or in unusual font encodings is
+left covered rather than guessed at.
+
+## Live
+https://illusionist-creator.github.io/panna/ (every push to master redeploys via GitHub Actions)
+
+## Known limits
+- Password-protected PDFs open for viewing but can't be changed.
+- Fonts stored as Type3 (drawn shapes) can't be reused, so a standard font stands in and the user is warned.
