@@ -276,8 +276,10 @@ function fontInfo(doc, fontDict) {
 // ---------- main ----------
 
 // targets: [{t: [a,b,c,d,e,f] (pdf.js item transform), w: item width}] in this page's user space.
+// Or opts.outside = {left, bottom, right, top}: remove every glyph lying wholly outside that box
+// (used when only part of a page is copied elsewhere). targets is then ignored.
 // Returns the number of glyphs removed per target, or null if the page was left untouched.
-export function removeTextFromPage(doc, page, targets) {
+export function removeTextFromPage(doc, page, targets, opts = {}) {
   const contents = page.node.Contents();
   if (!contents) return null;
   const streams = contents instanceof PDFArray ? contents.asArray().map((r) => doc.context.lookup(r)) : [contents instanceof PDFStream ? contents : doc.context.lookup(contents)];
@@ -310,7 +312,23 @@ export function removeTextFromPage(doc, page, targets) {
     const dir = [a / len, b / len];
     return { o: [e, f], dir, up: [-dir[1], dir[0]], w: tg.w, size, removed: 0 };
   });
-  const locate = (p, q) => {
+  const box = opts.outside;
+  if (box) T.splice(0, T.length, { removed: 0 });
+  const outside = (p, q, up) => {
+    // Rough glyph box: from a little below the baseline to the top of capitals.
+    const xs = [];
+    const ys = [];
+    for (const [x, y] of [p, q]) {
+      for (const k of [-0.25, 0.9]) {
+        xs.push(x + up[0] * k);
+        ys.push(y + up[1] * k);
+      }
+    }
+    const hit = Math.max(...xs) >= box.left && Math.min(...xs) <= box.right && Math.max(...ys) >= box.bottom && Math.min(...ys) <= box.top;
+    return hit ? -1 : 0;
+  };
+  const locate = (p, q, up) => {
+    if (box) return outside(p, q, up);
     // glyph from p to q (user space). Returns target index or -1.
     for (let k = 0; k < T.length; k++) {
       const t = T[k];
@@ -349,7 +367,7 @@ export function removeTextFromPage(doc, page, targets) {
       tm = mul([1, 0, 0, 1, tx, 0], tm);
       const trm2 = mul([gs.size * gs.Th, 0, 0, gs.size, 0, gs.Ts], mul(tm, gs.ctm));
       const q = [trm2[4], trm2[5]];
-      glyphs.push({ bytes: str.slice(i, i + font.codeLength), tx, target: locate(p, q) });
+      glyphs.push({ bytes: str.slice(i, i + font.codeLength), tx, target: locate(p, q, [trm[2], trm[3]]) });
     }
     return glyphs;
   };

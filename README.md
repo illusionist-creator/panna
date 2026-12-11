@@ -8,6 +8,8 @@ Free, private PDF editor and toolkit. Everything runs in the browser (pdf.js ren
 - **Merge**, **Split** (ranges / every N pages / picked pages, ZIP output), **Organize** (reorder, rotate, duplicate, delete, blank pages, add PDFs, extract), **Rotate**
 - **Compress** (lossless, or rasterise at 150/100 DPI; refuses to hand back a bigger file)
 - **Watermark** (centred or tiled, live preview), **Page numbers** (6 positions, 4 formats)
+- **Overlay PDF**: box any part of a page in one PDF and lay it over (or under) chosen pages of another, at any position and size. It's copied as real PDF content, so text stays sharp and keeps its font. Text outside the box is taken out of the copy, not just hidden.
+- **Crop PDF**: drag a box, type margins in mm, or trim each page's white edges automatically; crop every page, one page, or chosen pages. Cut-off text is removed from the file by default, not just hidden.
 - **Images to PDF**, **PDF to images** (JPG/PNG, 72/150/300 DPI)
 
 ## Keeping the original font (src/editor/fonts.js)
