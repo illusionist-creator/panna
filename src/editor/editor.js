@@ -6,7 +6,7 @@ import { exportPdf } from './export.js';
 import { makeSignature } from './signature.js';
 import { lazyThumbs } from '../tools/thumbs.js';
 import { createFontRegistry } from './fonts.js';
-import { readLines } from './ocr.js';
+import { readLines, warmUpOcr } from './ocr.js';
 
 const TOOLS = [
   { id: 'select', label: 'Select', icon: 'cursor', hint: 'Click any text in the PDF to change it. Click things you added to move or resize them.' },
@@ -654,7 +654,10 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     adoptDocumentFont();
     if (!pg.items.length && pg.visible && (tool === 'edittext' || tool === 'select') && !pg.warnedNoText) {
       pg.warnedNoText = true;
-      if (pages.every((p) => p.hitsEl && !p.items.length)) toast('No editable text found. This PDF may be a scan. Use Whiteout and Add text instead.', 'warn', 7000);
+      if (pages.every((p) => p.hitsEl && !p.items.length)) {
+        warmUpOcr();
+        toast('This PDF has no real text, so it’s probably a scan. Click any line to read it from the picture and edit it.', 'info', 8000);
+      }
     }
   }
   // Pick the PDF's main body font for new text, so added text matches the document.

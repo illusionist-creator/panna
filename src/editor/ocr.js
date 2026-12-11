@@ -108,6 +108,11 @@ function inkBaseline(ctx, x0, y0, x1, y1) {
   return null;
 }
 
+// Start loading the engine in the background (e.g. when a PDF looks like a scan).
+export function warmUpOcr() {
+  getWorker().catch(() => {});
+}
+
 export function ocrLoaded() {
   return !!workerPromise;
 }
