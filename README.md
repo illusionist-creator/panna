@@ -4,6 +4,8 @@ Free, private PDF editor and toolkit. Everything runs in the browser (pdf.js ren
 
 ## Tools
 - **Edit PDF**: edit existing text in its original font, add text, whiteout, highlight, freehand draw, boxes, circles, lines, images, undo/redo, zoom
+  - Whiteout can **match the background**: patterned, tinted or textured paper (and scans) carries on through the box instead of a flat colour
+  - **Erase permanently**: the text and picture pixels under a whiteout are taken out of the file, not just covered (scanned pictures are repainted; lines edited on a scan are erased this way too)
 - **Fill & Sign**: fill AcroForm fields in place (text, checkbox, radio, dropdown), optional "lock form" (flatten), signatures drawn, typed or uploaded (white background removed)
 - **Merge**, **Split** (ranges / every N pages / picked pages, ZIP output), **Organize** (reorder, rotate, duplicate, delete, blank pages, add PDFs, extract), **Rotate**
 - **Compress** (lossless, or rasterise at 150/100 DPI; refuses to hand back a bigger file)

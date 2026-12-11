@@ -7,12 +7,13 @@ import { makeSignature } from './signature.js';
 import { lazyThumbs } from '../tools/thumbs.js';
 import { createFontRegistry } from './fonts.js';
 import { readLines, warmUpOcr } from './ocr.js';
+import { matchFill } from './fill.js';
 
 const TOOLS = [
   { id: 'select', label: 'Select', icon: 'cursor', hint: 'Click any text in the PDF to change it. Click things you added to move or resize them.' },
   { id: 'edittext', label: 'Edit text', icon: 'editText', hint: 'Click any text in the PDF to change or delete it.' },
   { id: 'text', label: 'Add text', icon: 'text', hint: 'Click where you want to type.' },
-  { id: 'whiteout', label: 'Whiteout', icon: 'whiteout', hint: 'Drag over anything you want to hide.' },
+  { id: 'whiteout', label: 'Whiteout', icon: 'whiteout', hint: 'Drag over anything you want to hide. On patterned or textured paper it continues the background.' },
   { id: 'highlight', label: 'Highlight', icon: 'highlight', hint: 'Drag across text to highlight it.' },
   { id: 'ink', label: 'Draw', icon: 'pen', hint: 'Draw freehand with your mouse, pen or finger.' },
   { id: 'rect', label: 'Box', icon: 'square', hint: 'Drag to draw a box.' },
@@ -94,7 +95,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
   const pages = [];
   const defaults = {
     text: { family: 'sans', size: 14, bold: false, italic: false, color: '#111111', font: null, css: null, base: baseline.sans },
-    whiteout: { fill: '#ffffff' },
+    whiteout: { fill: '#ffffff', match: false, erase: false },
     highlight: { fill: HIGHLIGHTS[0], opacity: 0.45 },
     ink: { color: '#1f3fae', strokeWidth: 2, opacity: 1 },
     rect: { stroke: '#d6453d', fill: null, strokeWidth: 2, opacity: 1 },
@@ -250,6 +251,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     pg.canvas = canvas;
     pg.renderScale = s;
     pg.renderedZoom = want;
+    for (const o of objects.get(pg.i) || []) if (isMatch(o)) applyLook(pg.i, o);
     ensureHits(pg); // also learns the page's fonts
   }
 
@@ -414,6 +416,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     const el = createEl(o, images);
     pages[pi].layer.append(el);
     pages[pi].objEls.set(o.id, el);
+    applyLook(pi, o);
   }
   function removeObj(pi, id) {
     const arr = list(pi);
@@ -427,7 +430,58 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     const el = pages[pi].objEls.get(o.id);
     if (!el) return;
     syncEl(el, o);
+    applyLook(pi, o);
     if (selected?.id === o.id && editing?.id !== o.id) placeHandles(el, o);
+  }
+
+  // ---------- "match background" whiteouts: a live preview made from the rendered page ----------
+  const patches = new Map(); // object id -> {key, url}
+  const patchTimers = new Map();
+  const isMatch = (o) => o?.type === 'rect' && o.kind === 'whiteout' && o.match;
+  const patchKey = (pg, o) => `${o.x.toFixed(2)},${o.y.toFixed(2)},${o.w.toFixed(2)},${o.h.toFixed(2)}@${pg.renderScale}`;
+  function applyLook(pi, o) {
+    const el = pages[pi].objEls.get(o.id);
+    if (!el || !isMatch(o)) return;
+    const c = patches.get(o.id);
+    if (c) el.style.background = `url("${c.url}") 0 0 / 100% 100% no-repeat`;
+    if (!c || c.key !== patchKey(pages[pi], o)) schedulePatch(pi, o.id);
+  }
+  function schedulePatch(pi, id) {
+    clearTimeout(patchTimers.get(id));
+    patchTimers.set(
+      id,
+      setTimeout(() => {
+        patchTimers.delete(id);
+        const o = find(pi, id);
+        const pg = pages[pi];
+        if (!alive || !isMatch(o) || !pg.canvas) return;
+        const url = makePatch(pg, o);
+        if (url) {
+          patches.set(id, { key: patchKey(pg, o), url });
+          applyLook(pi, o);
+        }
+      }, 150),
+    );
+  }
+  function makePatch(pg, o) {
+    const s = pg.renderScale;
+    const rect = { x: o.x * s, y: o.y * s, w: o.w * s, h: o.h * s };
+    const margin = Math.ceil(Math.max(rect.w, rect.h) + 24);
+    const wx0 = Math.max(0, Math.floor(rect.x - margin));
+    const wy0 = Math.max(0, Math.floor(rect.y - margin));
+    const wx1 = Math.min(pg.canvas.width, Math.ceil(rect.x + rect.w + margin));
+    const wy1 = Math.min(pg.canvas.height, Math.ceil(rect.y + rect.h + margin));
+    if (wx1 <= wx0 || wy1 <= wy0) return null;
+    const img = pg.canvas.getContext('2d').getImageData(wx0, wy0, wx1 - wx0, wy1 - wy0);
+    const r = matchFill(img, { ...rect, x: rect.x - wx0, y: rect.y - wy0 });
+    if (!r) return null;
+    const c = document.createElement('canvas');
+    c.width = r.w;
+    c.height = r.h;
+    c.getContext('2d').putImageData(img, -r.x, -r.y, r.x, r.y, r.w, r.h);
+    const url = c.toDataURL('image/png');
+    c.width = 0;
+    return url;
   }
 
   function snapshot() {
@@ -777,7 +831,7 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     if (!it) return;
     const { bg, fg } = sampleColors(pg, it);
     const pad = Math.max(0.6, it.size * 0.06);
-    const cover = addObj(pg.i, { type: 'rect', kind: 'whiteout', x: it.x - pad, y: it.base - it.size * 0.96, w: it.w + pad * 2, h: it.size * 1.24, fill: bg, src: idx, ...(it.pic ? { picText: true } : { srcItem: { t: it.tr, w: it.wPdf, str: it.str } }) });
+    const cover = addObj(pg.i, { type: 'rect', kind: 'whiteout', x: it.x - pad, y: it.base - it.size * 0.96, w: it.w + pad * 2, h: it.size * 1.24, fill: bg, src: idx, ...(it.pic ? { picText: true, erase: true } : { srcItem: { t: it.tr, w: it.wPdf, str: it.str } }) });
     const size = Math.round(it.size * 100) / 100;
     const f = it.font?.usable ? it.font : null;
     const look = f
@@ -1209,12 +1263,12 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
           removeObj(pg.i, o.id);
           return;
         }
-        if (kind === 'whiteout' && defaults.whiteout.fill.toLowerCase() === '#ffffff') {
+        if (kind === 'whiteout' && !o.match && defaults.whiteout.fill.toLowerCase() === '#ffffff' && pg.canvas) {
           const bg = surroundingColor(pg, o);
-          if (bg) {
-            o.fill = bg;
-            sync(pg.i, o);
-          }
+          // Busy surroundings (pattern, texture, gradient): a flat colour would stand out.
+          if (bg) o.fill = bg;
+          else o.match = true;
+          sync(pg.i, o);
         }
         select(pg.i, o.id);
         commit();
@@ -1412,7 +1466,14 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
       controls.push(colour('Colour', 'color'));
       if (o) controls.push(fontNote);
     } else if (kind === 'whiteout') {
-      controls.push(colour('Fill', 'fill'));
+      const seg = (label, val, title) => h('button', { type: 'button', class: !!target.match === val ? 'on' : '', title, 'aria-pressed': String(!!target.match === val), onClick: () => { set({ match: val }); renderProps(); } }, label);
+      controls.push(
+        h('div', { class: 'prop' }, h('span', null, 'Fill'), h('div', { class: 'seg seg-sm' }, seg('Colour', false, 'Fill with one flat colour'), seg('Match background', true, 'Carry the paper, pattern or tint around the box through it'))),
+      );
+      if (!target.match) controls.push(colour('', 'fill'));
+      const er = h('input', { type: 'checkbox', checked: !!target.erase });
+      er.addEventListener('change', () => set({ erase: er.checked }));
+      controls.push(h('label', { class: 'prop', title: 'Also take the text and picture pixels under the box out of the file, so they can’t be recovered. Without this, they are only covered.' }, er, h('span', null, 'Erase permanently')));
     } else if (kind === 'highlight') {
       controls.push(
         h('div', { class: 'prop' }, h('span', null, 'Colour'), ...HIGHLIGHTS.map((c) => h('button', { type: 'button', class: `swatch${target.fill === c ? ' on' : ''}`, style: { background: c }, 'aria-label': `Highlight ${c}`, onClick: () => { set({ fill: c }); renderProps(); } }))),
@@ -1553,10 +1614,12 @@ async function openEditor(holder, { pdf, bytes, name, routeTool, onOpenAnother, 
     const b = busy('Saving your PDF…');
     await tick();
     try {
-      const { bytes: out, warnings, removedLines } = await exportPdf({ bytes, name, objects, images, formChanges: changes, flatten, baseline, registry });
+      const { bytes: out, warnings, removedLines, erasedAreas, erasedLines } = await exportPdf({ bytes, name, objects, images, formChanges: changes, flatten, baseline, registry });
       download(out, `${name}-edited.pdf`);
       dirty = false;
-      toast(removedLines ? `Saved. The original text of ${removedLines} edited line${removedLines === 1 ? ' is' : 's is'} gone from the file, not just hidden.` : 'Saved. Your edited PDF is downloading.', 'success', 6000);
+      const lines = removedLines + erasedLines;
+      const gone = [lines ? `the original of ${lines} edited line${lines === 1 ? '' : 's'}` : '', erasedAreas ? `what was under ${erasedAreas} erased area${erasedAreas === 1 ? '' : 's'}` : ''].filter(Boolean);
+      toast(gone.length ? `Saved. ${gone.join(' and ').replace(/^./, (c) => c.toUpperCase())} ${gone.length > 1 ? 'are' : 'is'} gone from the file, not just hidden.` : 'Saved. Your edited PDF is downloading.', 'success', 6000);
       warnings.forEach((w) => toast(w, 'warn', 9000));
     } catch (err) {
       showError(err);

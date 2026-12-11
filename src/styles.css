@@ -118,6 +118,8 @@ input[type='range'] { accent-color: var(--accent); }
 .seg { display: inline-flex; background: var(--surface-2); padding: 3px; border-radius: 10px; gap: 2px; flex-wrap: wrap; }
 .seg button { border: 0; background: transparent; padding: 6px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
 .seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
+.seg.seg-sm { padding: 2px; border-radius: 8px; }
+.seg.seg-sm button { padding: 4px 10px; font-size: 13px; border-radius: 6px; }
 
 .summary { font-size: 14px; color: var(--accent-2); background: var(--accent-soft); padding: 10px 14px; border-radius: var(--radius-sm); }
 .summary.bad { color: var(--danger); background: #fdecea; }

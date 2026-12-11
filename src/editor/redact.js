@@ -275,11 +275,8 @@ function fontInfo(doc, fontDict) {
 
 // ---------- main ----------
 
-// targets: [{t: [a,b,c,d,e,f] (pdf.js item transform), w: item width}] in this page's user space.
-// Or opts.outside = {left, bottom, right, top}: remove every glyph lying wholly outside that box
-// (used when only part of a page is copied elsewhere). targets is then ignored.
-// Returns the number of glyphs removed per target, or null if the page was left untouched.
-export function removeTextFromPage(doc, page, targets, opts = {}) {
+// The page's content streams as one latin1 string, or null if they can't be read.
+function contentText(doc, page) {
   const contents = page.node.Contents();
   if (!contents) return null;
   const streams = contents instanceof PDFArray ? contents.asArray().map((r) => doc.context.lookup(r)) : [contents instanceof PDFStream ? contents : doc.context.lookup(contents)];
@@ -291,6 +288,52 @@ export function removeTextFromPage(doc, page, targets, opts = {}) {
     for (let i = 0; i < bytes.length; i += 0x8000) chunk += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     text += chunk + '\n';
   }
+  return text;
+}
+
+// The pictures the page itself draws: [{name, ctm, dict}] with ctm in user space (the picture
+// fills the unit square under it). Pictures inside form XObjects and inline pictures are only
+// counted, not listed. Returns null if the content can't be read.
+export function imageDraws(doc, page) {
+  const text = contentText(doc, page);
+  if (text == null) return null;
+  const xobjs = get(page.node.Resources(), 'XObject', PDFDict);
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const draws = [];
+  let inline = 0;
+  let forms = 0;
+  for (const o of operations(tokenize(text))) {
+    if (o.op === 'q') stack.push(ctm);
+    else if (o.op === 'Q') ctm = stack.pop() || ctm;
+    else if (o.op === 'cm') {
+      const m = o.args.map((a) => (a.type === 'num' ? a.value : NaN));
+      if (m.length === 6 && m.every(Number.isFinite)) ctm = mul(m, ctm);
+    } else if (o.op === 'BI') inline++;
+    else if (o.op === 'Do' && o.args[0]?.type === 'name') {
+      const name = o.args[0].value;
+      const st = xobjs ? doc.context.lookup(xobjs.get(PDFName.of(name))) : null;
+      if (!(st instanceof PDFStream)) continue;
+      const sub = st.dict.get(PDFName.of('Subtype'));
+      if (sub instanceof PDFName && sub.asString() === '/Image') {
+        const mask = st.dict.lookup(PDFName.of('ImageMask'));
+        if (mask && typeof mask.asBoolean === 'function' && mask.asBoolean()) continue;
+        draws.push({ name, ctm: [...ctm], dict: st.dict });
+      } else forms++;
+    }
+  }
+  return { draws, inline, forms };
+}
+
+// targets: [{t: [a,b,c,d,e,f] (pdf.js item transform), w: item width}] in this page's user space.
+// Or opts.outside = {left, bottom, right, top}: remove every glyph lying wholly outside that box
+// (used when only part of a page is copied elsewhere). targets is then ignored.
+// Or opts.inside = [{left, bottom, right, top}, ...]: remove every glyph whose middle lies in one
+// of those boxes (permanent erase). targets is then ignored.
+// Returns the number of glyphs removed per target, or null if the page was left untouched.
+export function removeTextFromPage(doc, page, targets, opts = {}) {
+  const text = contentText(doc, page);
+  if (text == null) return null;
 
   const ops = operations(tokenize(text));
   const resources = page.node.Resources();
@@ -313,7 +356,13 @@ export function removeTextFromPage(doc, page, targets, opts = {}) {
     return { o: [e, f], dir, up: [-dir[1], dir[0]], w: tg.w, size, removed: 0 };
   });
   const box = opts.outside;
-  if (box) T.splice(0, T.length, { removed: 0 });
+  const boxes = opts.inside;
+  if (box || boxes) T.splice(0, T.length, { removed: 0 });
+  const within = (p, q, up) => {
+    const cx = (p[0] + q[0]) / 2 + up[0] * 0.35;
+    const cy = (p[1] + q[1]) / 2 + up[1] * 0.35;
+    return boxes.some((b) => cx >= b.left && cx <= b.right && cy >= b.bottom && cy <= b.top) ? 0 : -1;
+  };
   const outside = (p, q, up) => {
     // Rough glyph box: from a little below the baseline to the top of capitals.
     const xs = [];
@@ -329,6 +378,7 @@ export function removeTextFromPage(doc, page, targets, opts = {}) {
   };
   const locate = (p, q, up) => {
     if (box) return outside(p, q, up);
+    if (boxes) return within(p, q, up);
     // glyph from p to q (user space). Returns target index or -1.
     for (let k = 0; k < T.length; k++) {
       const t = T[k];
