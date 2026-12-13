@@ -122,6 +122,20 @@ async function route() {
     cleanup = mod.mount(holder, { tool, files: takeHandoff() }) || null;
   } catch (err) {
     console.error(err);
+    // After a new release the old tool files are gone from the server, so a tab
+    // that was opened before it cannot fetch them. Reload once to pick up the new build.
+    const stale = /dynamically imported module|module script|error loading/i.test(String(err?.message));
+    let last = 0;
+    try {
+      last = Number(sessionStorage.getItem('panna-reloaded')) || 0;
+    } catch {}
+    if (stale && Date.now() - last > 30000) {
+      try {
+        sessionStorage.setItem('panna-reloaded', String(Date.now()));
+        location.reload();
+        return;
+      } catch {}
+    }
     holder.replaceChildren(h('p', { class: 'error-box' }, 'This tool failed to load. Refresh the page and try again.'));
   }
   window.scrollTo(0, 0);
